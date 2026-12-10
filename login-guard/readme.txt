@@ -1,14 +1,14 @@
 === 로그인 가드 (Login Guard) ===
 Contributors: koseokhyeon
-Tags: login, security, brute force, login attempts, lockout
+Tags: login, security, brute force, access control, hardening
 Requires at least: 5.0
 Tested up to: 6.5
 Requires PHP: 7.2
-Stable tag: 1.2.0
+Stable tag: 1.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-최근 WordPress 공격 흐름에 맞춰, 플러그인에서 할 수 있는 보안 하드닝을 한곳에 모은 가벼운 플러그인입니다.
+최근(2025~2026) WordPress 공격 흐름에 맞춘 종합 보안 하드닝 플러그인입니다. 무차별 대입·사용자 열거 방지에 더해, 최근 1위 유형인 권한 확인 누락(감시탑)과 위험 파일 업로드 차단까지 대응합니다.
 
 == Description ==
 
@@ -39,6 +39,12 @@ License URI: https://www.gnu.org/licenses/gpl-2.0.html
 실제 IP 식별 방식이 다를 수 있습니다(향후 버전에서 옵션 제공 예정).
 
 == Changelog ==
+
+= 1.3.0 =
+* 최근(2025~2026) WordPress 취약점 흐름 조사 반영(교수 피드백: "최근 발견된 다양한 문제를 반영하면 좋겠다").
+* 신규: 감시탑(권한 검문) — 최근 1위 유형인 권한 확인 누락(Broken Access Control) 방어. 보호 대상 action|capability를 지정해 플러그인 실행 직전 권한 확인, 없으면 403 차단.
+* 신규: 위험 파일 업로드 차단 — .php 등 실행 가능 확장자 미디어 업로드 거부(웹셸 방어).
+* 보안 로그에 ac_block/ac_pass/upload_block 이벤트 추가.
 
 = 1.2.0 =
 * 사용자 피드백("기능이 너무 적어서 아쉬웠다")을 반영해 최근 공격 흐름 기반 하드닝 모음으로 확장.

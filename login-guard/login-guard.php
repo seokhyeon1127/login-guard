@@ -2,8 +2,8 @@
 /**
  * Plugin Name:       로그인 가드 (Login Guard)
  * Plugin URI:        https://github.com/seokhyeon1127/login-guard
- * Description:       최근 WordPress 공격 흐름에 맞춰, 플러그인 레벨에서 할 수 있는 보안 하드닝을 한곳에 모은 가벼운 플러그인입니다. 무차별 대입 차단(로그인 횟수 제한), 사용자명 열거 방지(로그인 오류 일반화·작성자/REST 스캔 차단), XML-RPC 비활성화, 보안 HTTP 헤더, 버전 정보 숨김, 대시보드 파일 편집 비활성화를 토글로 제공합니다.
- * Version:           1.2.0
+ * Description:       최근(2025~2026) WordPress 공격 흐름에 맞춘 종합 보안 하드닝 플러그인입니다. 무차별 대입 차단, 사용자명 열거 방지, XML-RPC·보안헤더·버전숨김·파일편집 차단에 더해, 최근 1위 유형인 '권한 확인 누락(Broken Access Control)'을 막는 감시탑(권한 검문)과 위험 파일 업로드 차단을 포함합니다. 모든 항목 토글 제공.
+ * Version:           1.3.0
  * Requires at least: 5.0
  * Requires PHP:      7.2
  * Author:            고석현
@@ -17,7 +17,7 @@
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
-define( 'LGUARD_VERSION', '1.2.0' );
+define( 'LGUARD_VERSION', '1.3.0' );
 define( 'LGUARD_LOG_TABLE', 'lguard_log' );
 
 /* ------------------------------------------------------------------ *
@@ -32,6 +32,9 @@ function lguard_activate() {
 	add_option( 'lguard_security_headers', 1 ); // v1.2: 보안 HTTP 헤더
 	add_option( 'lguard_hide_version', 1 );     // v1.2: WordPress 버전 정보 숨김
 	add_option( 'lguard_disable_file_edit', 1 );// v1.2: 대시보드 파일 편집 비활성화
+	add_option( 'lguard_watchtower', 1 );       // v1.3: 감시탑(권한 검문)
+	add_option( 'lguard_protected', '' );       // v1.3: 보호 대상 action|capability 목록
+	add_option( 'lguard_block_uploads', 1 );    // v1.3: 위험 파일 업로드 차단
 
 	global $wpdb;
 	$table   = $wpdb->prefix . LGUARD_LOG_TABLE;
@@ -227,6 +230,82 @@ if ( get_option( 'lguard_disable_file_edit', 1 ) && ! defined( 'DISALLOW_FILE_ED
 }
 
 /* ------------------------------------------------------------------ *
+ *  v1.3 추가: 감시탑(권한 검문) + 위험 파일 업로드 차단
+ *  최근(2025~2026) 흐름 반영 — 취약점 1위 유형이 '권한 확인 누락(Broken
+ *  Access Control)'이고, 공격 대부분이 '비인증'이며, 'Arbitrary File
+ *  Upload'가 상위 유형이라는 조사 결과를 근거로 추가한 기능.
+ * ------------------------------------------------------------------ */
+
+/**
+ * 보호 대상 목록 파싱.
+ * 관리자가 설정에 "action|capability" 를 한 줄에 하나씩 적으면 맵으로 만든다.
+ * 예) vuln_read_file|manage_options
+ */
+function lguard_protected_map() {
+	$raw = (string) get_option( 'lguard_protected', '' );
+	$map = array();
+	foreach ( preg_split( '/\r\n|\r|\n/', $raw ) as $line ) {
+		$line = trim( $line );
+		if ( $line === '' || strpos( $line, '|' ) === false ) { continue; }
+		list( $a, $c ) = array_map( 'trim', explode( '|', $line, 2 ) );
+		$a = sanitize_key( $a );
+		$c = sanitize_key( $c );
+		if ( $a !== '' && $c !== '' ) { $map[ $a ] = $c; }
+	}
+	return $map;
+}
+
+/**
+ * 감시탑 검문: 플러그인 코드가 실행되기 '직전'에 권한을 먼저 확인한다.
+ * - 플러그인 핸들러(우선순위 10)보다 먼저(우선순위 0) 실행되어,
+ *   개별 플러그인이 권한 확인을 빠뜨려도 앞단에서 대신 막는다.
+ * - 권한이 없으면 즉시 403으로 차단한다. (권한 확인 누락 공격 방어)
+ */
+function lguard_ac_gate( $action, $cap, $nopriv = false ) {
+	$user  = wp_get_current_user();
+	$login = ( $user && $user->ID ) ? $user->user_login : '(비로그인)';
+	if ( $nopriv || ! current_user_can( $cap ) ) {
+		lguard_log( 'ac_block', $login, "감시탑 차단: '{$action}' (요구 권한 '{$cap}')" );
+		status_header( 403 );
+		wp_die(
+			'<strong>감시탑 차단</strong><br>이 요청을 수행할 권한이 없습니다.',
+			'권한 없음',
+			array( 'response' => 403 )
+		);
+	}
+	lguard_log( 'ac_pass', $login, "감시탑 통과: '{$action}' 권한 확인 OK" );
+}
+
+if ( get_option( 'lguard_watchtower', 1 ) ) {
+	foreach ( lguard_protected_map() as $lguard_act => $lguard_cap ) {
+		add_action( "wp_ajax_{$lguard_act}", function () use ( $lguard_act, $lguard_cap ) {
+			lguard_ac_gate( $lguard_act, $lguard_cap, false );
+		}, 0 );
+		add_action( "wp_ajax_nopriv_{$lguard_act}", function () use ( $lguard_act, $lguard_cap ) {
+			lguard_ac_gate( $lguard_act, $lguard_cap, true );
+		}, 0 );
+	}
+}
+
+/**
+ * 위험 파일 업로드 차단.
+ * 미디어 업로드 시 실행 가능한 확장자(php 등)를 거부한다.
+ * (Arbitrary File Upload → 웹셸 업로드로 이어지는 상위 공격 유형 방어)
+ */
+function lguard_block_dangerous_upload( $file ) {
+	if ( ! get_option( 'lguard_block_uploads', 1 ) ) { return $file; }
+	$deny = array( 'php', 'php2', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'pht', 'phps', 'phar', 'cgi', 'pl', 'asp', 'aspx', 'jsp', 'jspx', 'exe', 'sh', 'htaccess' );
+	$ext  = strtolower( (string) pathinfo( isset( $file['name'] ) ? $file['name'] : '', PATHINFO_EXTENSION ) );
+	if ( $ext !== '' && in_array( $ext, $deny, true ) ) {
+		$u = wp_get_current_user();
+		lguard_log( 'upload_block', ( $u && $u->ID ) ? $u->user_login : '', "위험 파일 업로드 차단 (.{$ext})" );
+		$file['error'] = sprintf( '보안 정책상 이 형식(.%s)의 파일은 업로드할 수 없습니다. (로그인 가드)', $ext );
+	}
+	return $file;
+}
+add_filter( 'wp_handle_upload_prefilter', 'lguard_block_dangerous_upload' );
+
+/* ------------------------------------------------------------------ *
  *  관리자 화면 (설정 + 로그)
  * ------------------------------------------------------------------ */
 function lguard_menu() {
@@ -246,6 +325,9 @@ function lguard_register_settings() {
 	register_setting( 'lguard_group', 'lguard_security_headers', array( 'type' => 'integer', 'sanitize_callback' => 'absint' ) );
 	register_setting( 'lguard_group', 'lguard_hide_version', array( 'type' => 'integer', 'sanitize_callback' => 'absint' ) );
 	register_setting( 'lguard_group', 'lguard_disable_file_edit', array( 'type' => 'integer', 'sanitize_callback' => 'absint' ) );
+	register_setting( 'lguard_group', 'lguard_watchtower', array( 'type' => 'integer', 'sanitize_callback' => 'absint' ) );
+	register_setting( 'lguard_group', 'lguard_protected', array( 'type' => 'string', 'sanitize_callback' => 'sanitize_textarea_field' ) );
+	register_setting( 'lguard_group', 'lguard_block_uploads', array( 'type' => 'integer', 'sanitize_callback' => 'absint' ) );
 }
 add_action( 'admin_init', 'lguard_register_settings' );
 
@@ -262,10 +344,13 @@ function lguard_render_page() {
 	$hdr   = (int) get_option( 'lguard_security_headers', 1 );
 	$ver   = (int) get_option( 'lguard_hide_version', 1 );
 	$fedit = (int) get_option( 'lguard_disable_file_edit', 1 );
+	$wt    = (int) get_option( 'lguard_watchtower', 1 );
+	$prot  = (string) get_option( 'lguard_protected', '' );
+	$upl   = (int) get_option( 'lguard_block_uploads', 1 );
 	?>
 	<div class="wrap">
 		<h1>🛡 로그인 가드 <span style="font-size:13px;color:#888">v<?php echo esc_html( LGUARD_VERSION ); ?></span></h1>
-		<p>최근 WordPress 공격 흐름에 맞춰, 플러그인에서 할 수 있는 보안 하드닝을 한곳에 모았습니다. 각 항목을 켜고 끌 수 있어요.</p>
+		<p>최근(2025~2026) WordPress 공격 흐름에 맞춰, 플러그인에서 할 수 있는 보안 하드닝을 한곳에 모은 종합 보안 플러그인입니다. 최근 1위 유형인 권한 확인 누락(Broken Access Control)과 위험 파일 업로드까지 대응합니다. 각 항목을 켜고 끌 수 있어요.</p>
 
 		<h2>설정</h2>
 		<form method="post" action="options.php">
@@ -303,6 +388,20 @@ function lguard_render_page() {
 					<label><input type="checkbox" name="lguard_disable_file_edit" value="1" <?php checked( $fedit, 1 ); ?>> 사용</label>
 					<p class="description">대시보드의 플러그인/테마 코드 편집기 비활성화 (관리자 탈취 시 코드 변조 방지)</p></td></tr>
 			</table>
+
+			<h3 style="margin-bottom:0">③ 최신 위협 대응 <span style="color:#2271b1">(v1.3 신규)</span></h3>
+			<table class="form-table">
+				<tr><th>감시탑 (권한 검문)</th><td>
+					<input type="hidden" name="lguard_watchtower" value="0">
+					<label><input type="checkbox" name="lguard_watchtower" value="1" <?php checked( $wt, 1 ); ?>> 사용</label>
+					<p class="description">최근 1위 유형 <b>권한 확인 누락(Broken Access Control)</b> 방어. 아래 목록의 요청은 플러그인 코드 실행 <b>직전</b>에 권한을 먼저 확인해, 권한 없으면 403 차단.</p>
+					<textarea name="lguard_protected" rows="3" class="large-text code" placeholder="action|capability (한 줄에 하나)&#10;예) vuln_read_file|manage_options"><?php echo esc_textarea( $prot ); ?></textarea>
+					<p class="description">보호할 AJAX action과 요구 권한을 <code>action|capability</code> 형식으로 입력. 비우면 검문 대상 없음.</p></td></tr>
+				<tr><th>위험 파일 업로드 차단</th><td>
+					<input type="hidden" name="lguard_block_uploads" value="0">
+					<label><input type="checkbox" name="lguard_block_uploads" value="1" <?php checked( $upl, 1 ); ?>> 사용</label>
+					<p class="description">실행 가능한 확장자(.php, .phtml, .phar 등) 미디어 업로드 차단 (웹셸 업로드 방어)</p></td></tr>
+			</table>
 			<?php submit_button(); ?>
 		</form>
 
@@ -313,7 +412,7 @@ function lguard_render_page() {
 			<?php if ( empty( $rows ) ) : ?>
 				<tr><td colspan="5">아직 기록이 없습니다.</td></tr>
 			<?php else : foreach ( $rows as $r ) :
-				$c = in_array( $r->event_type, array( 'lockout', 'blocked' ), true ) ? '#c0392b' : '#555'; ?>
+				$c = in_array( $r->event_type, array( 'lockout', 'blocked', 'ac_block', 'upload_block', 'enum_block' ), true ) ? '#c0392b' : ( $r->event_type === 'ac_pass' ? '#1e7d34' : '#555' ); ?>
 				<tr>
 					<td><?php echo esc_html( $r->event_time ); ?></td>
 					<td style="color:<?php echo esc_attr( $c ); ?>;font-weight:600"><?php echo esc_html( $r->event_type ); ?></td>
